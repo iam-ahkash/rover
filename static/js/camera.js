@@ -1,4 +1,5 @@
-// One camera at the lowest resolution the phone offers (prefers the ultra-wide lens), plus the
+// One camera at the lowest resolution the phone offers (prefers a USB webcam on the OTG port, then the
+// ultra-wide lens), plus the
 // camera geometry that turns image rows into distances along the floor.
 
 // Lenses of this phone (factory calibration, `adb shell dumpsys media.camera`): long-side field of view.
@@ -11,6 +12,9 @@ const KNOWN_CAMS = {
 const video = $("video");
 const camIdOf = label => (label.match(/camera2? ?(\d+)/i) || label.match(/^(\d+)/) || [])[1];
 let backCams = [];
+// A USB (UVC) webcam shows up as an extra camera: Android calls it "external", and its number is not one of
+// this phone's own lenses (0-4). It only appears if the phone's camera system supports external cameras.
+const isExternal = d => /external|usb|uvc|webcam/i.test(d.label) || (camIdOf(d.label) != null && !KNOWN_CAMS[camIdOf(d.label)] && camIdOf(d.label) !== "1");
 
 function stopCamera() {
   if (video.srcObject) { video.srcObject.getTracks().forEach(t => t.stop()); video.srcObject = null; }
@@ -27,7 +31,8 @@ async function openCamera(deviceId) {
   const track = stream.getVideoTracks()[0], label = track.label || "", s = track.getSettings();
   const known = KNOWN_CAMS[camIdOf(label)];
   state.source = "camera"; state.camId = camIdOf(label);
-  state.camera = `${known ? known.name : label || "camera"} ${s.width}×${s.height}`;
+  const usb = !known && isExternal({ label });
+  state.camera = `${known ? known.name : usb ? "USB webcam" : label || "camera"} ${s.width}×${s.height}`;
   if (known && !settings.fovManual) settings.fov = known.fov;
   return known;
 }
@@ -40,17 +45,32 @@ async function startCamera() {
   sel.length = 1;
   for (const d of backCams) {
     const k = KNOWN_CAMS[camIdOf(d.label)];
-    sel.add(new Option(k ? `${k.name} — ${k.fov}°` : d.label || d.deviceId.slice(0, 8), d.deviceId));
+    sel.add(new Option(k ? `${k.name} — ${k.fov}°` : isExternal(d) ? `USB webcam (${d.label || d.deviceId.slice(0, 8)})` : d.label || d.deviceId.slice(0, 8), d.deviceId));
   }
+  console.log("[camera] found:", backCams.map(d => d.label || d.deviceId.slice(0, 8)).join(" | "));
+  const usbCam = backCams.find(isExternal);
   const ultra = backCams.find(d => KNOWN_CAMS[camIdOf(d.label)]?.name === "ultra-wide");
-  const pick = backCams.find(d => d.deviceId === settings.camId) || ultra;
+  const pick = backCams.find(d => d.deviceId === settings.camId) || usbCam || ultra;
   sel.value = settings.camId && pick ? pick.deviceId : "";
   if (pick) { stopCamera(); await sleep(500); await openCamera(pick.deviceId); }
 }
 
+// Webcam plugged in (or out) while the app runs: look again, and switch to it on auto.
+let camRescan = 0;
+navigator.mediaDevices.addEventListener?.("devicechange", () => {
+  clearTimeout(camRescan);
+  camRescan = setTimeout(async () => {
+    if (settings.camId || state.source !== "camera") return;     // a lens was chosen by hand: leave it
+    try { await startCamera(); if (typeof pill === "function") pill("s-cam", true, state.camera); }
+    catch (e) { console.warn("[camera] rescan failed", e); }
+  }, 800);
+});
+
 // ---------- geometry ----------
-const hasPitch = () => state.pitch != null;
-const cameraPitch = () => state.pitch + (settings.pitchOffset || 0);
+// The rover's webcam sits on a fixed stem (rev D: 21.5 deg down), so its tilt is a setting, not the phone's
+// accelerometer (the phone lies flat in the bay). settings.fixedTilt = null for a hand-held phone.
+const hasPitch = () => settings.fixedTilt != null || state.pitch != null;
+const cameraPitch = () => (settings.fixedTilt != null ? settings.fixedTilt : state.pitch) + (settings.pitchOffset || 0);
 
 // Pinhole camera: focal length in pixels from the field of view across the long side.
 function focalPx(w, h) { return (Math.max(w, h) / 2) / Math.tan(rad(settings.fov) / 2); }
