@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- any USB device with a video (UVC) interface; class 14 = video, 239 = multi-function (most webcams) -->
+    <usb-device class="14" />
+    <usb-device class="239" />
+</resources>

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webcam Test</title>
+<style>
+  :root { --bg: #14171c; --card: #1d2229; --line: #2f3742; --ink: #e8ecf1; --dim: #9aa5b4;
+          --ok: #3ccf7a; --warn: #f0b43c; --bad: #f05a5a; --acc: #4c8dff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 14px 16px 40px; }
+  h1 { font-size: 20px; margin: 4px 0 2px; }
+  h2 { font-size: 15px; margin: 0 0 8px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+  p { margin: 4px 0; }
+  .sub { color: var(--dim); font-size: 13px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 12px 0; }
+  button { background: #2a303a; color: var(--ink); border: 1px solid #3a4250; border-radius: 9px; padding: 11px 14px;
+           font: inherit; font-weight: 600; width: 100%; margin: 4px 0; }
+  button.primary { background: var(--acc); border-color: var(--acc); color: #fff; }
+  button.small { width: auto; padding: 6px 10px; font-size: 13px; margin: 0; }
+  .cam { display: flex; gap: 8px; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 8px 0; }
+  .cam:first-child { border-top: 0; }
+  .cam .name { font-weight: 600; overflow-wrap: anywhere; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 6px; margin-left: 4px; vertical-align: 1px; }
+  .tag.usb { background: var(--ok); color: #062; } .tag.phone { background: #33404f; color: var(--dim); } .tag.front { background: #33404f; color: var(--dim); }
+  video { width: 100%; background: #000; border-radius: 9px; display: none; margin-top: 8px; }
+  .verdict { border-left: 4px solid var(--dim); padding: 8px 10px; background: #171b21; border-radius: 6px; margin-top: 4px; }
+  .verdict.ok { border-color: var(--ok); } .verdict.warn { border-color: var(--warn); } .verdict.bad { border-color: var(--bad); }
+  pre { background: #0f1216; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font-size: 12px; white-space: pre-wrap;
+        overflow-wrap: anywhere; max-height: 220px; overflow: auto; margin: 6px 0 0; }
+  .kv { font-size: 13px; color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Webcam test</h1>
+  <p class="sub">Plug the webcam into the phone through the OTG adapter, then tap the buttons in order.</p>
+
+  <section>
+    <h2>1 · Cameras the browser can use</h2>
+    <button class="primary" id="find">Find cameras</button>
+    <div id="cams"></div>
+    <video id="video" playsinline muted></video>
+    <p class="kv" id="live"></p>
+  </section>
+
+  <section>
+    <h2>2 · Does the phone see the webcam on USB?</h2>
+    <p class="sub">Opens the phone's USB device picker. It lists everything on the USB port, camera or not. Works in Chrome only, not inside the Rover app.</p>
+    <button id="usb">Check USB devices</button>
+    <div id="usbout"></div>
+  </section>
+
+  <section>
+    <h2>3 · Result</h2>
+    <div class="verdict" id="verdict">Tap “Find cameras” first.</div>
+  </section>
+
+  <section>
+    <h2>Log (plug / unplug events)</h2>
+    <pre id="log"></pre>
+    <button id="copy">Copy report</button>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const PHONE_LENSES = ["0", "1", "2", "3", "4"];          // this phone's own cameras (main, front, macro, ultra-wide, multi)
+const camNum = l => (l.match(/camera2? ?(\d+)/i) || [])[1];
+const isFront = d => /front|user/i.test(d.label) || camNum(d.label) === "1";
+const isUsb = d => /external|usb|uvc|webcam/i.test(d.label) || (camNum(d.label) != null && !PHONE_LENSES.includes(camNum(d.label)));
+const R = { cams: null, usbSeen: null, usbList: [], opened: null, error: null, changes: 0 };
+let stream = null, fpsTimer = 0;
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  $("log").textContent = `${t}  ${msg}\n` + $("log").textContent;
+}
+
+function stop() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; clearInterval(fpsTimer); $("video").style.display = "none"; $("live").textContent = "";
+}
+
+async function listCams() {
+  const all = await navigator.mediaDevices.enumerateDevices();
+  return all.filter(d => d.kind === "videoinput");
+}
+
+function renderCams(cams) {
+  const box = $("cams"); box.textContent = "";
+  if (!cams.length) { const p = document.createElement("p"); p.textContent = "No cameras found."; box.append(p); return; }
+  for (const d of cams) {
+    const row = document.createElement("div"); row.className = "cam";
+    const left = document.createElement("div");
+    const name = document.createElement("span"); name.className = "name"; name.textContent = d.label || "(no name: permission not given)";
+    const tag = document.createElement("span");
+    if (isUsb(d)) { tag.className = "tag usb"; tag.textContent = "USB WEBCAM"; }
+    else if (isFront(d)) { tag.className = "tag front"; tag.textContent = "front"; }
+    else { tag.className = "tag phone"; tag.textContent = "phone lens"; }
+    left.append(name, tag);
+    const b = document.createElement("button"); b.className = "small"; b.textContent = "Open";
+    b.onclick = () => openCam(d);
+    row.append(left, b); box.append(row);
+  }
+}
+
+async function openCam(d) {
+  stop();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: d.deviceId }, width: { ideal: 640 }, height: { ideal: 480 } } });
+    const v = $("video"); v.srcObject = stream; v.style.display = "block"; await v.play();
+    const tr = stream.getVideoTracks()[0], s = tr.getSettings();
+    R.opened = { label: d.label, usb: isUsb(d), w: s.width, h: s.height, fps: s.frameRate };
+    log(`opened "${d.label}" ${s.width}×${s.height} @ ${s.frameRate ? s.frameRate.toFixed(0) : "?"} fps`);
+    tr.onended = () => { log(`camera "${d.label}" stopped by itself (unplugged or lost power?)`); R.error = "track ended"; verdict(); };
+    let frames = 0, last = performance.now();
+    const count = () => { frames++; if (stream) v.requestVideoFrameCallback?.(count); };
+    v.requestVideoFrameCallback?.(count);
+    fpsTimer = setInterval(() => {
+      const now = performance.now(), fps = frames * 1000 / (now - last); frames = 0; last = now;
+      $("live").textContent = `${d.label} · ${v.videoWidth}×${v.videoHeight} · ${fps.toFixed(1)} fps measured`;
+      if (fps < 0.5) $("live").textContent += " · NO FRAMES (black or frozen)";
+    }, 1000);
+  } catch (e) {
+    R.error = `${e.name}: ${e.message}`; log(`could not open "${d.label}": ${R.error}`);
+  }
+  verdict();
+}
+
+$("find").onclick = async () => {
+  if (!navigator.mediaDevices?.getUserMedia) { R.error = "this page needs HTTPS (camera not available)"; log(R.error); verdict(); return; }
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });   // unlocks camera names
+    s.getTracks().forEach(t => t.stop());
+  } catch (e) { R.error = `${e.name}: ${e.message}`; log(`camera permission: ${R.error}`); }
+  R.cams = await listCams();
+  log(`cameras: ${R.cams.map(d => d.label || "?").join(" | ") || "none"}`);
+  renderCams(R.cams); verdict();
+};
+
+navigator.mediaDevices?.addEventListener?.("devicechange", async () => {
+  const before = R.cams ? R.cams.length : null;
+  R.cams = await listCams(); R.changes++;
+  log(`camera list changed: now ${R.cams.length}${before != null ? ` (was ${before})` : ""} — ${R.cams.map(d => d.label || "?").join(" | ")}`);
+  renderCams(R.cams); verdict();
+});
+
+const USB_CLASS = { 0x0e: "video (webcam)", 0x01: "audio", 0x08: "storage", 0x03: "input", 0xef: "multi-function", 0x09: "hub", 0xff: "vendor" };
+function describeUsb(dev) {
+  const classes = new Set();
+  for (const c of dev.configurations || []) for (const i of c.interfaces) for (const a of i.alternates) classes.add(a.interfaceClass);
+  const names = [...classes].map(c => USB_CLASS[c] || `class 0x${c.toString(16)}`);
+  const video = classes.has(0x0e);
+  return { name: [dev.manufacturerName, dev.productName].filter(Boolean).join(" ") || "unnamed device",
+           id: `${dev.vendorId.toString(16).padStart(4, "0")}:${dev.productId.toString(16).padStart(4, "0")}`,
+           kinds: names.join(", ") || "unknown", video };
+}
+function renderUsb() {
+  const box = $("usbout"); box.textContent = "";
+  for (const u of R.usbList) {
+    const p = document.createElement("p"); p.className = "kv";
+    p.textContent = `${u.video ? "✅ " : ""}${u.name} · id ${u.id} · ${u.kinds}`;
+    box.append(p);
+  }
+}
+
+$("usb").onclick = async () => {
+  if (!navigator.usb) {
+    R.usbSeen = "unsupported"; log("USB check: not available here (open this page in Chrome, not in the Rover app)"); verdict(); return;
+  }
+  try {
+    const dev = await navigator.usb.requestDevice({ filters: [] });
+    const u = describeUsb(dev); R.usbList = [u, ...R.usbList.filter(x => x.id !== u.id)]; R.usbSeen = true;
+    log(`USB device: ${u.name} (${u.id}) — ${u.kinds}`);
+  } catch (e) {
+    if (e.name === "NotFoundError") { R.usbSeen = R.usbList.length ? true : false; log("USB picker: no device chosen, or the list was empty"); }
+    else { R.usbSeen = "error"; log(`USB check failed: ${e.name}: ${e.message}`); }
+  }
+  renderUsb(); verdict();
+};
+navigator.usb?.addEventListener("connect", e => { log(`USB plugged in: ${describeUsb(e.device).name}`); });
+navigator.usb?.addEventListener("disconnect", e => { log(`USB unplugged: ${describeUsb(e.device).name} (if this repeats by itself: power or cable problem)`); });
+
+function verdict() {
+  const v = $("verdict"); let cls = "", msg = "";
+  const usbCam = R.cams && R.cams.find(isUsb);
+  const usbVideo = R.usbList.some(u => u.video);
+  if (R.opened && R.opened.usb && !R.error) { cls = "ok"; msg = `Working: the USB webcam opens (${R.opened.w}×${R.opened.h}). The Rover app can use it: set Camera to auto.`; }
+  else if (usbCam && R.error) { cls = "warn"; msg = `The phone lists the webcam as a camera, but opening it failed (${R.error}). Try another resolution app, a powered OTG hub, or a shorter cable.`; }
+  else if (usbCam) { cls = "ok"; msg = "The phone lists the USB webcam as a camera. Tap Open next to it to check the picture."; }
+  else if (R.cams && (usbVideo || R.usbSeen === true)) { cls = "bad"; msg = "The phone sees the webcam on USB, but does not offer it as a camera to apps. Power and cable are fine; this phone's camera system does not support USB webcams. The Rover app needs its own USB webcam driver for this phone."; }
+  else if (R.cams && R.usbSeen === false) { cls = "bad"; msg = "The phone does not see any USB device. Check the OTG adapter, the cable and the OTG switch in Settings (some Xiaomi phones), and whether the webcam's light turns on: this looks like a power or connection problem."; }
+  else if (R.cams) { cls = "warn"; msg = `No USB webcam in the camera list (${R.cams.length} camera${R.cams.length === 1 ? "" : "s"}, all the phone's own). Now tap “Check USB devices” to see if the phone sees it on USB at all.`; }
+  else msg = "Tap “Find cameras” first.";
+  if (R.usbSeen === "unsupported" && R.cams && !usbCam) msg += " (USB check needs Chrome; open this page in Chrome to finish.)";
+  v.className = "verdict " + cls; v.textContent = msg;
+}
+
+$("copy").onclick = async () => {
+  const report = `Webcam test ${new Date().toISOString()}\nUA: ${navigator.userAgent}\n` +
+    `Result: ${$("verdict").textContent}\nCameras: ${(R.cams || []).map(d => d.label || "?").join(" | ")}\n` +
+    `USB: ${R.usbList.map(u => `${u.name} ${u.id} ${u.kinds}`).join(" | ") || String(R.usbSeen)}\n\nLog:\n${$("log").textContent}`;
+  try { await navigator.clipboard.writeText(report); $("copy").textContent = "Copied ✓"; }
+  catch { $("log").textContent = report + "\n" + $("log").textContent; $("copy").textContent = "Copy failed: report added to the log"; }
+  setTimeout(() => $("copy").textContent = "Copy report", 2500);
+};
+log("page loaded" + (window.isSecureContext ? "" : " — NOT secure (HTTPS needed for the camera)"));
+</script>
+</body>
+</html>

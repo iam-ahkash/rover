@@ -171,6 +171,8 @@ def make_app():
     app.on_response_prepare.append(isolation_headers)
     app.router.add_get("/", page("phone.html"))
     app.router.add_get("/dash", page("dash.html"))
+    app.router.add_get("/webcam", page("webcam.html"))                  # USB webcam test page
+    app.router.add_get("/webcam.html", page("webcam.html"))
     app.router.add_get("/ws/phone", phone_ws)
     app.router.add_get("/ws/dash", dash_ws)
     # ML libraries + model weights, served locally so the phone needs no internet
